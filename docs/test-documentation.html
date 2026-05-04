@@ -1,0 +1,268 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Go Test Harness — Test Documentation</title>
+<style>
+  @page { size: A4; margin: 18mm 16mm; }
+  html, body { font-family: "Segoe UI", Calibri, Arial, sans-serif; color: #1f2328; font-size: 11pt; line-height: 1.45; }
+  h1 { font-size: 22pt; margin: 0 0 4pt 0; color: #0b3d91; }
+  h2 { font-size: 15pt; margin-top: 22pt; padding-bottom: 4pt; border-bottom: 1.5px solid #0b3d91; color: #0b3d91; page-break-after: avoid; }
+  h3 { font-size: 12.5pt; margin-top: 14pt; margin-bottom: 4pt; color: #1f4fa0; page-break-after: avoid; }
+  h4 { font-size: 11pt; margin: 10pt 0 4pt 0; color: #333; }
+  p  { margin: 6pt 0; }
+  code, pre { font-family: Consolas, "Courier New", monospace; font-size: 10pt; }
+  code { background:#f4f5f7; padding: 1px 4px; border-radius: 3px; }
+  pre { background:#f6f8fa; border: 1px solid #d0d7de; border-radius: 5px; padding: 8px 10px; overflow-x: auto; page-break-inside: avoid; }
+  table { border-collapse: collapse; width: 100%; margin: 6pt 0; font-size: 10.5pt; }
+  th, td { border: 1px solid #d0d7de; padding: 5px 8px; text-align: left; vertical-align: top; }
+  th { background: #eef3fb; }
+  .meta { color: #57606a; font-size: 10pt; margin-bottom: 16pt; }
+  .badge { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 9pt; font-weight: 600; color:#fff; }
+  .b-int { background:#1f6feb; }
+  .b-unit { background:#1a7f37; }
+  .b-tag { background:#8250df; }
+  .callout { background: #fff8e1; border-left: 4px solid #f0b400; padding: 8pt 10pt; margin: 8pt 0; }
+  ul { margin: 4pt 0 4pt 18pt; }
+  li { margin: 2pt 0; }
+  .small { font-size: 9.5pt; color:#57606a; }
+  .toc li { list-style: none; }
+  .footer { text-align:center; color:#57606a; font-size: 9pt; margin-top: 18pt; }
+</style>
+</head>
+<body>
+
+<h1>Go Test Harness — Test Documentation</h1>
+<div class="meta">
+  Project: <code>github.com/example/go-test-harness</code><br/>
+  Generated: 04 May 2026<br/>
+  Scope: integration test suite under <code>test/integration/</code> + placeholder unit tests under <code>internal/*</code>
+</div>
+
+<h2>1. Overview</h2>
+<p>
+  This project is a containerized <b>integration-test harness</b> for Go services. It uses
+  <code>testcontainers-go</code> to launch real <b>PostgreSQL</b> (primary), a second <b>PostgreSQL</b> (admin),
+  and a <b>Redis</b> instance inside Docker, then exercises the application's <code>store</code>,
+  <code>admin</code>, <code>cache</code>, and <code>service</code> packages against those live dependencies.
+</p>
+<p>
+  Tests are gated by the <code>integration</code> build tag so they only run when explicitly requested.
+  CI enforces <b>≥ 70% statement coverage</b> across <code>./internal/...</code>.
+</p>
+
+<h3>Test inventory</h3>
+<table>
+  <thead>
+    <tr><th>Test</th><th>Type</th><th>File</th><th>Purpose</th></tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><code>TestMain</code></td>
+      <td><span class="badge b-int">harness</span></td>
+      <td>test/integration/harness_test.go</td>
+      <td>Boots Postgres + Postgres + Redis containers once per <code>go test</code> run; tears them down.</td>
+    </tr>
+    <tr>
+      <td><code>TestUserFlow_RegisterVerifyLookup</code></td>
+      <td><span class="badge b-int">integration</span></td>
+      <td>test/integration/user_flow_test.go</td>
+      <td>End-to-end happy-path: register user → mark verified → look up via cache.</td>
+    </tr>
+    <tr>
+      <td><code>TestUserFlow_LookupFallsBackToDB</code></td>
+      <td><span class="badge b-int">integration</span></td>
+      <td>test/integration/user_flow_test.go</td>
+      <td>Verifies cache-miss path: when Redis has no entry, the service reads from Postgres.</td>
+    </tr>
+    <tr>
+      <td><code>admin_test.go / cache_test.go / store_test.go / service_test.go</code></td>
+      <td><span class="badge b-unit">placeholder</span></td>
+      <td>internal/*</td>
+      <td>Empty <code>_test.go</code> stubs that make <code>-coverpkg</code> emit valid coverage data for packages without real tests.</td>
+    </tr>
+  </tbody>
+</table>
+
+<h2>2. The Harness — <code>harness_test.go</code></h2>
+<p>
+  Build tag: <span class="badge b-tag">//go:build integration</span>. The whole file compiles only when
+  <code>-tags=integration</code> is passed.
+</p>
+
+<h3>2.1 <code>TestMain(m *testing.M)</code></h3>
+<p>
+  Go's special entry point. It runs <i>before</i> any test in the package and is responsible for
+  setting up shared infrastructure.
+</p>
+<h4>What it does</h4>
+<ul>
+  <li>Creates a 2-minute context for the bootstrap phase.</li>
+  <li>Calls <code>bootstrap(ctx)</code> to start the three containers.</li>
+  <li>If Docker is unavailable, it logs a SKIP message and exits <b>0</b> (so dev machines without Docker don't break <code>go test ./...</code>).</li>
+  <li>Runs the package's tests via <code>m.Run()</code>.</li>
+  <li>Calls <code>cleanup()</code> to terminate containers and close pools.</li>
+</ul>
+
+<h3>2.2 <code>bootstrap(ctx)</code> — container orchestration</h3>
+<p>Starts three containers <b>concurrently</b> via goroutines + a <code>sync.WaitGroup</code>:</p>
+<table>
+  <thead><tr><th>#</th><th>Container</th><th>Image</th><th>Connection exposed as</th><th>Notes</th></tr></thead>
+  <tbody>
+    <tr><td>1</td><td>Primary Postgres</td><td><code>postgres:16-alpine</code></td><td><code>primaryPool *pgxpool.Pool</code></td><td>Initialized with <code>testdata/schema.sql</code> (creates <code>users</code> table). DB <code>appdb</code>, user/pass <code>app/app</code>.</td></tr>
+    <tr><td>2</td><td>Admin Postgres</td><td><code>postgres:16-alpine</code></td><td><code>adminPool *pgxpool.Pool</code></td><td>No init script — the <code>admin</code> package creates its own table on demand. DB <code>admindb</code>, user/pass <code>admin/admin</code>.</td></tr>
+    <tr><td>3</td><td>Redis</td><td><code>redis:7-alpine</code></td><td><code>redisClient *redis.Client</code></td><td>Tries <code>WithLogLevel(verbose)</code>; falls back to plain <code>Run</code> if that option errors.</td></tr>
+  </tbody>
+</table>
+
+<h4>Two-phase startup</h4>
+<ol>
+  <li><b>Start phase</b> (parallel goroutines): launch each container; capture its <code>terminate</code> closure.</li>
+  <li><b>Connect phase</b> (sequential): each <code>setup()</code> closure resolves the container's host endpoint and opens a pooled client. <code>redisClient.Ping</code> verifies Redis is reachable.</li>
+</ol>
+
+<h4>Cleanup contract</h4>
+<p>The returned <code>cleanup</code> closure (called from <code>TestMain</code>):</p>
+<ul>
+  <li>Builds a 30-second shutdown context.</li>
+  <li>Closes <code>primaryPool</code>, <code>adminPool</code>, and <code>redisClient</code>.</li>
+  <li>Terminates every started container — including ones started before a later failure.</li>
+</ul>
+
+<div class="callout">
+  <b>Resilience detail:</b> If <i>any</i> container fails to start or any pool fails to connect,
+  <code>bootstrap</code> calls <code>cleanup()</code> itself before returning the error so no orphan
+  containers leak.
+</div>
+
+<h2>3. End-to-End Tests — <code>user_flow_test.go</code></h2>
+
+<h3>3.1 <code>TestUserFlow_RegisterVerifyLookup</code></h3>
+<p>The happy-path test that exercises every layer of the service.</p>
+
+<h4>Setup</h4>
+<pre>users := store.New(primaryPool)   // user repo on primary DB
+adm   := admin.New(adminPool)     // admin repo on admin DB
+require.NoError(t, adm.EnsureSchema(ctx))
+c     := cache.New(redisClient)   // redis-backed cache
+svc   := service.New(users, adm, c)</pre>
+
+<h4>Steps and assertions</h4>
+<table>
+  <thead><tr><th>#</th><th>Action</th><th>Asserts</th></tr></thead>
+  <tbody>
+    <tr><td>1</td><td><code>svc.RegisterAndVerify(ctx, "alice@example.com")</code></td><td>No error; returned <code>u.ID</code> is non-zero; <code>u.Email</code> equals input.</td></tr>
+    <tr><td>2</td><td><code>adm.IsVerified(ctx, u.ID)</code></td><td>Returns <code>true</code> — confirms the admin DB row was written and the verification flag persisted.</td></tr>
+    <tr><td>3</td><td><code>svc.LookupEmail(ctx, u.ID)</code></td><td>Returns <code>"alice@example.com"</code> — the cache layer (or DB fallback) resolves the user correctly.</td></tr>
+  </tbody>
+</table>
+
+<h4>What this proves</h4>
+<ul>
+  <li>The <code>store</code> package can write to and read from a real Postgres.</li>
+  <li>The <code>admin</code> package can create its schema and persist verification state.</li>
+  <li>The <code>cache</code> and <code>service</code> packages are wired together correctly.</li>
+  <li>Two independent Postgres instances can be coordinated within one transaction-spanning workflow.</li>
+</ul>
+
+<h4>Timeout</h4>
+<p>Each test gets its own 30-second context (<code>context.WithTimeout</code>) so a hung dependency fails fast rather than blocking the whole suite.</p>
+
+<h3>3.2 <code>TestUserFlow_LookupFallsBackToDB</code></h3>
+<p>Validates that <code>service.LookupEmail</code> degrades gracefully when the cache is cold.</p>
+
+<h4>Setup</h4>
+<p>Same wiring as above, except <code>adm.EnsureSchema</code> is <i>not</i> called (it isn't needed for this path).</p>
+
+<h4>Steps and assertions</h4>
+<table>
+  <thead><tr><th>#</th><th>Action</th><th>Asserts</th></tr></thead>
+  <tbody>
+    <tr><td>1</td><td><code>users.Create(ctx, "bob@example.com")</code></td><td>Inserts directly through the repo (bypassing the service) so the cache is intentionally empty.</td></tr>
+    <tr><td>2</td><td><code>svc.LookupEmail(ctx, u.ID)</code></td><td>Returns <code>"bob@example.com"</code> — proving the service fell back to the DB on cache miss.</td></tr>
+  </tbody>
+</table>
+
+<h4>What this proves</h4>
+<ul>
+  <li>The cache layer correctly reports a miss instead of erroring.</li>
+  <li>The service's read-through pattern (cache → DB) works.</li>
+  <li>Records inserted out-of-band are still discoverable through the service layer.</li>
+</ul>
+
+<h2>4. Placeholder Unit Tests — <code>internal/*/*_test.go</code></h2>
+<p>
+  Each of the four internal packages contains a one-line <code>_test.go</code> file holding only its
+  <code>package</code> declaration:
+</p>
+<pre>// internal/admin/admin_test.go
+package admin</pre>
+<p>
+  <b>Why they exist:</b> When running coverage with <code>-coverpkg=./internal/...</code>, Go must
+  produce coverage data for every package in the pattern. For packages with no <code>_test.go</code>
+  files, the toolchain takes a fallback path that invokes <code>go tool covdata</code>. On certain
+  Go installations that tool is unavailable, producing:
+</p>
+<pre># github.com/example/go-test-harness/internal/admin
+go: no such tool "covdata"</pre>
+<p>
+  Adding an empty test file forces Go to build a normal (instrumented) test binary instead, which
+  emits coverage data correctly and keeps the CI exit code at <b>0</b>.
+</p>
+
+<h2>5. How to Run</h2>
+
+<h3>5.1 Unit / placeholder tests only (no Docker)</h3>
+<pre>go test ./... -count=1</pre>
+
+<h3>5.2 Integration tests</h3>
+<pre>go test ./test/integration/... -tags=integration -count=1 -v</pre>
+
+<h3>5.3 Full coverage run</h3>
+<pre>go test ./... -tags=integration `
+  -coverpkg=./internal/... `
+  -coverprofile=coverage.out -count=1
+go tool cover -func=coverage.out | Select-String "total:"
+go tool cover -html=coverage.out -o coverage.html</pre>
+
+<h3>5.4 Enforce 70% gate</h3>
+<pre>./scripts/coverage-check.ps1   # Windows
+bash scripts/coverage-check.sh  # Linux / CI</pre>
+
+<h2>6. CI Behavior</h2>
+<p>
+  <code>.github/workflows/ci.yml</code> runs on <code>ubuntu-latest</code> with Go 1.23 and
+  Docker available natively. Steps:
+</p>
+<ol>
+  <li><b>Module download</b> &nbsp; — <code>go mod download</code></li>
+  <li><b>Vet</b> &nbsp; — <code>go vet ./...</code></li>
+  <li><b>Unit tests</b> &nbsp; — <code>go test ./... -count=1</code></li>
+  <li><b>Integration + coverage</b> &nbsp; — runs the full <code>-tags=integration -coverpkg</code> command with <code>TESTCONTAINERS_RYUK_DISABLED=true</code>.</li>
+  <li><b>Coverage gate</b> &nbsp; — <code>scripts/coverage-check.sh</code> fails the build if coverage < 70%.</li>
+  <li><b>Artifact upload</b> &nbsp; — <code>coverage.out</code> + <code>coverage.html</code>.</li>
+</ol>
+
+<h2>7. Test Data — <code>testdata/schema.sql</code></h2>
+<pre>CREATE TABLE IF NOT EXISTS users (
+    id    BIGSERIAL PRIMARY KEY,
+    email TEXT NOT NULL UNIQUE
+);</pre>
+<p>Loaded once into the primary Postgres container at start-up.</p>
+
+<h2>8. Troubleshooting Quick Reference</h2>
+<table>
+  <thead><tr><th>Symptom</th><th>Likely cause</th><th>Fix</th></tr></thead>
+  <tbody>
+    <tr><td>Tests skipped: "is Docker Desktop running?"</td><td>Docker daemon not reachable</td><td>Start Docker Desktop and retry.</td></tr>
+    <tr><td>Slow first run</td><td>Initial image pull</td><td>Subsequent runs use the local image cache.</td></tr>
+    <tr><td>Ryuk reaper errors locally</td><td>Reaper container restricted</td><td><code>setx TESTCONTAINERS_RYUK_DISABLED true</code></td></tr>
+    <tr><td><code>go: no such tool "covdata"</code></td><td>Empty <code>_test.go</code> packages under <code>-coverpkg</code></td><td>Already addressed by placeholder test files in <code>internal/*</code>.</td></tr>
+    <tr><td>Port conflicts</td><td>Stale containers</td><td>Restart Docker; testcontainers selects random host ports.</td></tr>
+  </tbody>
+</table>
+
+<div class="footer">go-test-harness — Test Documentation</div>
+
+</body>
+</html>
